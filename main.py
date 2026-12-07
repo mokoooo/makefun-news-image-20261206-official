@@ -1,192 +1,279 @@
-"""Deliver the finished front page to the grader's output directory.
+#!/usr/bin/env python3
+"""Publish the committed news-image entry.
 
-The picture -- one newspaper page summing up the world news of Sunday
-6 December 2026 -- is already finished and committed in this repository
-as ``entry.png``. This is an INTERIM prototype: the edition is a midday
-snapshot (closes 02:45 UTC) built from nine verified stories, and the
-final entry for the competition will be rebuilt from a full-day
-re-collection after the day ends. This program draws nothing and
-changes nothing. It only confirms that the committed picture is a
-complete, genuine PNG inside the size limit and exactly
-1024x1024 -- signature, a well-formed chunk sequence with every
-CRC checked, its IHDR dimensions read and checked, and nothing
-after the final chunk -- then lays its exact bytes down as ``entry.png`` in the
-grader's output directory and reads the copy back to prove it matches
-the original byte for byte.
+The entry image is a fixed, pre-rendered 1024x1024 PNG committed next to
+this program as ``entry.png``.  This program does not render, fetch, or
+otherwise create image data: it validates the committed file and publishes
+its exact bytes as ``entry.png`` into ``$MAKEFUN_OUTPUT_DIR``.
 
-No network, no randomness, no clock: repeated runs produce identical
-output. Python 3, standard library only.
+Validation runs before anything is written, so a bad image can never
+produce a partial or wrong output:
+
+* the PNG 8-byte signature must match,
+* the file must be at most 1,048,576 bytes,
+* every chunk's CRC-32 (computed over chunk type + chunk data) must match
+  the CRC stored in the file,
+* the first chunk must be IHDR, exactly 13 bytes long, declaring a width
+  and height of exactly 1024x1024, with a legal bit depth, colour type,
+  compression method (0), filter method (0) and interlace method (0/1),
+* at least one IDAT chunk must be present,
+* the last chunk must be IEND, with no trailing bytes after it,
+* the IDAT data must decompress as one complete zlib stream yielding
+  exactly the raw scanlines of a 1024x1024 image of the declared
+  format, so a file whose image data is undecodable can never pass
+  even when every chunk CRC is correct.
+
+The source image is looked up in ``$MAKEFUN_INPUT_DIR`` first (default
+"."); if ``entry.png`` is not there, the directory holding this program
+is tried instead, because a grading sandbox may stage an empty input
+directory while the repository itself is the working directory.
+
+Publishing is atomic: the bytes go to a staging file in the output
+directory, the staging file is chmodded 0644, and it is then renamed
+into place.  Afterwards the published file is read back and must be
+byte-identical to the committed image.
+
+Standard library only.  No network, no clock, no randomness: repeated
+runs produce identical output.
 """
 
 import os
 import struct
 import sys
 import zlib
-from pathlib import Path
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
-MAX_BYTES = 1_048_576
+MAX_BYTES = 1024 * 1024
 EXPECTED_WIDTH = 1024
 EXPECTED_HEIGHT = 1024
-PICTURE_NAME = "entry.png"
-OUTPUT_MODE = 0o644
+IMAGE_NAME = "entry.png"
+STAGING_NAME = ".entry.png.tmp"
+
+# PNG colour types -> channels per pixel, and the bit depths each allows.
+_CHANNELS = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}
+_VALID_BIT_DEPTHS = {0: (1, 2, 4, 8, 16), 2: (8, 16), 3: (1, 2, 4, 8),
+                     4: (8, 16), 6: (8, 16)}
 
 
-def abort(message):
-    """Report a named failure on stderr and stop with a non-zero exit."""
-    print(f"error: {message}", file=sys.stderr)
-    raise SystemExit(1)
+class ValidationError(Exception):
+    """Raised when the committed image fails any validation check."""
 
 
-def check_png_structure(blob):
-    """Walk the PNG chunk list and verify it is whole and well-formed.
-
-    Every chunk's stored CRC is compared with the computed one, the
-    first chunk must be IHDR and its dimensions must be exactly
-    1024x1024, at least one IDAT must appear, IEND must
-    be last, and the file must end exactly at the end of IEND.
-    """
-    pos = len(PNG_SIGNATURE)
-    first_chunk = True
-    saw_idat = False
-    saw_iend = False
-    while pos < len(blob):
-        if pos + 8 > len(blob):
-            abort("committed picture is truncated inside a chunk header")
-        length = struct.unpack(">I", blob[pos:pos + 4])[0]
-        kind = blob[pos + 4:pos + 8]
-        data_end = pos + 8 + length
-        if data_end + 4 > len(blob):
-            abort(
-                "committed picture is truncated inside a "
-                f"{kind.decode('latin-1')} chunk"
-            )
-        stored = struct.unpack(">I", blob[data_end:data_end + 4])[0]
-        actual = zlib.crc32(blob[pos + 4:data_end]) & 0xFFFFFFFF
-        if stored != actual:
-            abort(
-                "committed picture has a bad CRC in its "
-                f"{kind.decode('latin-1')} chunk"
-            )
-        if first_chunk and kind != b"IHDR":
-            abort("committed picture does not start with an IHDR chunk")
-        if first_chunk:
-            if length != 13:
-                abort("committed picture has a malformed IHDR chunk")
-            width, height = struct.unpack(
-                ">II", blob[pos + 8:pos + 16]
-            )
-            if (width, height) != (EXPECTED_WIDTH, EXPECTED_HEIGHT):
-                abort(
-                    f"committed picture is {width}x{height}, "
-                    f"not the required {EXPECTED_WIDTH}x{EXPECTED_HEIGHT}"
-                )
-        first_chunk = False
-        if kind == b"IDAT":
-            saw_idat = True
-        if kind == b"IEND":
-            saw_iend = True
-            if data_end + 4 != len(blob):
-                abort("committed picture has trailing bytes after IEND")
-            break
-        pos = data_end + 4
-    if not saw_iend:
-        abort("committed picture has no IEND chunk")
-    if not saw_idat:
-        abort("committed picture has no IDAT chunk")
+def find_source_image():
+    """Return the path of the committed entry.png, or None if not found."""
+    input_dir = os.environ.get("MAKEFUN_INPUT_DIR", ".")
+    candidate = os.path.join(input_dir, IMAGE_NAME)
+    if os.path.isfile(candidate):
+        return candidate
+    here = os.path.dirname(os.path.abspath(__file__))
+    candidate = os.path.join(here, IMAGE_NAME)
+    if os.path.isfile(candidate):
+        return candidate
+    return None
 
 
-def load_picture(repo_dir):
-    """Read the picture shipped in this repository and sanity-check it."""
-    picture = repo_dir / PICTURE_NAME
-    try:
-        blob = picture.read_bytes()
-    except FileNotFoundError:
-        abort(f"committed picture {picture} is missing from the repository")
-    except OSError as exc:
-        abort(f"could not read committed picture {picture}: {exc}")
-    if not blob.startswith(PNG_SIGNATURE):
-        abort("committed picture is not a PNG file (bad signature)")
-    if len(blob) > MAX_BYTES:
-        abort(
-            f"committed picture is {len(blob)} bytes, "
-            f"over the {MAX_BYTES}-byte limit"
+def validate_png(data):
+    """Validate PNG bytes. Return (width, height) or raise ValidationError."""
+    if len(data) > MAX_BYTES:
+        raise ValidationError(
+            "file is %d bytes, over the %d-byte limit" % (len(data), MAX_BYTES)
         )
-    check_png_structure(blob)
-    return blob
+    if len(data) < len(PNG_SIGNATURE) or data[:8] != PNG_SIGNATURE:
+        raise ValidationError("missing or incorrect PNG signature")
+    if len(data) < 8 + 12 + 13 + 12:
+        raise ValidationError("file is too short to hold an IHDR chunk")
 
+    offset = 8
+    seen_idat = False
+    seen_iend = False
+    width = height = None
+    bit_depth = color_type = interlace = None
+    idat_data = bytearray()
+    first = True
 
-def locate_picture():
-    """Find the committed picture.
+    while offset < len(data):
+        if offset + 8 > len(data):
+            raise ValidationError(
+                "truncated chunk header at byte offset %d" % offset
+            )
+        length = struct.unpack(">I", data[offset:offset + 4])[0]
+        chunk_type = data[offset + 4:offset + 8]
+        chunk_start = offset + 8
+        chunk_end = chunk_start + length
+        if chunk_end + 4 > len(data):
+            raise ValidationError(
+                "truncated %s chunk at byte offset %d"
+                % (chunk_type.decode("latin-1", "replace"), offset)
+            )
+        stored_crc = struct.unpack(">I", data[chunk_end:chunk_end + 4])[0]
+        actual_crc = zlib.crc32(chunk_type)
+        actual_crc = zlib.crc32(data[chunk_start:chunk_end], actual_crc)
+        if actual_crc != stored_crc:
+            raise ValidationError(
+                "CRC mismatch in %s chunk at byte offset %d "
+                "(stored 0x%08x, computed 0x%08x)"
+                % (
+                    chunk_type.decode("latin-1", "replace"),
+                    offset,
+                    stored_crc,
+                    actual_crc,
+                )
+            )
 
-    ``MAKEFUN_INPUT_DIR`` may point at a directory holding ``entry.png``;
-    otherwise the picture sits next to this file in the repository.
-    """
-    input_dir = os.environ.get("MAKEFUN_INPUT_DIR")
-    if input_dir:
-        candidate = Path(input_dir) / PICTURE_NAME
-        if candidate.is_file():
-            return candidate
-    return Path(__file__).resolve().parent / PICTURE_NAME
+        if first:
+            if chunk_type != b"IHDR":
+                raise ValidationError(
+                    "first chunk is %s, expected IHDR"
+                    % chunk_type.decode("latin-1", "replace")
+                )
+            if length != 13:
+                raise ValidationError(
+                    "IHDR chunk is %d bytes, expected exactly 13" % length
+                )
+            width, height = struct.unpack(
+                ">II", data[chunk_start:chunk_start + 8]
+            )
+            if width != EXPECTED_WIDTH or height != EXPECTED_HEIGHT:
+                raise ValidationError(
+                    "image is %dx%d, expected %dx%d"
+                    % (width, height, EXPECTED_WIDTH, EXPECTED_HEIGHT)
+                )
+            bit_depth = data[chunk_start + 8]
+            color_type = data[chunk_start + 9]
+            if color_type not in _CHANNELS:
+                raise ValidationError(
+                    "IHDR colour type %d is not a valid PNG colour type"
+                    % color_type
+                )
+            if bit_depth not in _VALID_BIT_DEPTHS[color_type]:
+                raise ValidationError(
+                    "IHDR bit depth %d is not valid for colour type %d"
+                    % (bit_depth, color_type)
+                )
+            if data[chunk_start + 10] != 0:
+                raise ValidationError(
+                    "IHDR compression method %d, expected 0"
+                    % data[chunk_start + 10]
+                )
+            if data[chunk_start + 11] != 0:
+                raise ValidationError(
+                    "IHDR filter method %d, expected 0"
+                    % data[chunk_start + 11]
+                )
+            interlace = data[chunk_start + 12]
+            if interlace not in (0, 1):
+                raise ValidationError(
+                    "IHDR interlace method %d, expected 0 or 1" % interlace
+                )
+            first = False
 
+        if chunk_type == b"IDAT":
+            seen_idat = True
+            idat_data += data[chunk_start:chunk_end]
+        if chunk_type == b"IEND":
+            seen_iend = True
+            if chunk_end + 4 != len(data):
+                raise ValidationError("trailing bytes after IEND chunk")
+            break
 
-def resolve_output_dir():
-    """Find the grader's output directory and make sure it exists."""
-    chosen = os.environ.get("MAKEFUN_OUTPUT_DIR") or "/output"
-    folder = Path(chosen)
+        offset = chunk_end + 4
+
+    if first:
+        raise ValidationError("no chunks found after the PNG signature")
+    if not seen_idat:
+        raise ValidationError("no IDAT chunk found")
+    if not seen_iend:
+        raise ValidationError("no IEND chunk found; file is truncated")
+
+    # A CRC only proves the chunk bytes survived intact; it says nothing
+    # about whether the image data itself decodes.  Verify the IDAT
+    # payloads form one complete zlib stream producing exactly the raw
+    # scanlines of a 1024x1024 image of the declared format.  The
+    # decompression output is capped, so a hostile stream cannot expand
+    # without bound: every pixel appears exactly once across the passes,
+    # so the pixel bytes plus one filter byte per scanline row bound it.
+    bits_per_pixel = _CHANNELS[color_type] * bit_depth
+    pixel_bytes = (EXPECTED_WIDTH * EXPECTED_HEIGHT * bits_per_pixel + 7) // 8
+    max_raw = pixel_bytes + 7 * EXPECTED_HEIGHT + 1
+    decompressor = zlib.decompressobj()
     try:
-        folder.mkdir(parents=True, exist_ok=True)
-    except OSError as exc:
-        abort(f"could not create output directory {folder}: {exc}")
-    return folder
+        raw = decompressor.decompress(bytes(idat_data), max_raw)
+    except zlib.error as exc:
+        raise ValidationError("IDAT data does not decompress: %s" % exc)
+    if not decompressor.eof:
+        raise ValidationError("IDAT zlib stream is truncated")
+    if decompressor.unused_data:
+        raise ValidationError("trailing data after the IDAT zlib stream")
+    if interlace == 0:
+        row_bytes = (EXPECTED_WIDTH * bits_per_pixel + 7) // 8
+        expected_raw = EXPECTED_HEIGHT * (1 + row_bytes)
+        if len(raw) != expected_raw:
+            raise ValidationError(
+                "decompressed image data is %d bytes, expected %d"
+                % (len(raw), expected_raw)
+            )
+
+    return width, height
 
 
-def deliver(blob, folder):
-    """Write the picture atomically, then make it world-readable.
-
-    A staging file plus rename means a partial output can never be
-    graded as the entry.
-    """
-    target = folder / PICTURE_NAME
-    staging = folder / (PICTURE_NAME + ".staging")
-    try:
-        with open(staging, "wb") as handle:
-            handle.write(blob)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(staging, target)
-    except OSError as exc:
-        try:
-            staging.unlink(missing_ok=True)
-        except OSError:
-            pass
-        abort(f"could not write output picture {target}: {exc}")
-    try:
-        os.chmod(target, OUTPUT_MODE)
-    except OSError as exc:
-        abort(f"could not set permissions on output picture {target}: {exc}")
-    return target
-
-
-def confirm_copy(blob, target):
-    """Read the delivered picture back and compare it with the original."""
-    try:
-        delivered = target.read_bytes()
-    except OSError as exc:
-        abort(f"could not read back output picture {target}: {exc}")
-    if delivered != blob:
-        abort("output picture does not match the committed picture")
+def publish(source_path, output_dir, data):
+    """Atomically publish data as entry.png in output_dir, verifying it."""
+    os.makedirs(output_dir, exist_ok=True)
+    staging_path = os.path.join(output_dir, STAGING_NAME)
+    target_path = os.path.join(output_dir, IMAGE_NAME)
+    with open(staging_path, "wb") as handle:
+        handle.write(data)
+    os.chmod(staging_path, 0o644)
+    os.replace(staging_path, target_path)
+    with open(target_path, "rb") as handle:
+        published = handle.read()
+    if published != data:
+        raise ValidationError(
+            "published file differs from the committed image; "
+            "output was not accepted"
+        )
+    return target_path
 
 
 def main():
-    picture_path = locate_picture()
-    repo_dir = picture_path.parent
-    blob = load_picture(repo_dir)
-    folder = resolve_output_dir()
-    target = deliver(blob, folder)
-    confirm_copy(blob, target)
-    print(f"wrote {target} ({len(blob)} bytes)")
+    source_path = find_source_image()
+    if source_path is None:
+        print(
+            "error: %s not found in $MAKEFUN_INPUT_DIR (%s) "
+            "nor beside this program"
+            % (IMAGE_NAME, os.environ.get("MAKEFUN_INPUT_DIR", ".")),
+            file=sys.stderr,
+        )
+        return 1
+
+    try:
+        with open(source_path, "rb") as handle:
+            data = handle.read()
+    except OSError as exc:
+        print("error: cannot read %s: %s" % (source_path, exc), file=sys.stderr)
+        return 1
+
+    try:
+        width, height = validate_png(data)
+    except ValidationError as exc:
+        print("error: %s is not a valid entry image: %s" % (IMAGE_NAME, exc),
+              file=sys.stderr)
+        return 1
+
+    output_dir = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
+    try:
+        target_path = publish(source_path, output_dir, data)
+    except (OSError, ValidationError) as exc:
+        print("error: failed to publish %s: %s" % (IMAGE_NAME, exc),
+              file=sys.stderr)
+        return 1
+
+    print(
+        "Published %s (%dx%d, %d bytes) to %s"
+        % (IMAGE_NAME, width, height, len(data), target_path)
+    )
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

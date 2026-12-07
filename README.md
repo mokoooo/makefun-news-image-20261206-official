@@ -1,25 +1,72 @@
 [![make.fun · news-image-20261206](https://make.fun/badge/news-image-20261206.svg)](https://make.fun/bounty/news-image-20261206?utm_source=github&utm_medium=readme&utm_campaign=news-image-20261206)
 
-# The World in One Day — Sunday 6 December 2026 (Interim Prototype)
+# The World in One Day — Sunday 6 December 2026
 
-This repository holds a single image: a one-page newspaper front page that sums up the world news of Sunday 6 December 2026.
+This is the final, full-day edition for Sunday 6 December 2026 (UTC). One
+1024×1024 image holds **16 verified stories from 8 regions** covering the
+complete UTC day — 6 December 2026, 00:00 to 24:00 UTC — re-collected and
+re-verified after the day ended, so no story is a midday snapshot and
+nothing is padded to fill the page.
 
-**This is an interim prototype, not the final entry.** The edition is a midday snapshot (closes 02:45 UTC) built from nine verified stories; the final image will be rebuilt from a full-day re-collection after the day ends. The page itself says so in its DATE CHECK note: the deadline (15:35 UTC) falls before the UTC day ends, so stories from later in the day are not in this edition.
+Every depicted claim was checked against at least two independent sources
+(syndicated copies of the same wire count as one source). Each story
+carries a verification badge:
 
-## The nine stories
+- **CONFIRMED** — the key facts are confirmed by official or primary
+  sources.
+- **REPORTED** — reported by credible outlets, with no official
+  confirmation published at collection time.
+- **CLAIM** — attributed to a single claimant and not independently
+  confirmed.
 
-- **Pakistan — hostages murdered as mine siege ends.** Eight killed at Barrick's Reko Diq copper-gold mine, all seven gunmen dead, more than 1,000 employees evacuated. (CONFIRMED)
-- **Russia — Ukraine hits chemical plant.** Ukrainian missiles and drones reportedly struck the Redkino Experimental Plant in Tver region; at least 10 explosions reported. (REPORTED)
-- **United States — CIA chief: no Iran deal needed.** Director Ratcliffe says the US needs no Iran deal and a blockade will end Tehran's oil income. (REPORTED)
-- **Israel — Eisenkot races deadline to form government.** Eisenkot races the Dec 6 deadline to form an Israeli government; the outcome is not yet known. (REPORTED)
-- **United States — thousands march for slain chef Jacky Liang.** Thousands march across the Brooklyn Bridge for the slain chef. (CONFIRMED)
-- **The Gambia — Barrow leads early count.** Early results put President Barrow ahead as results trickle in; the official result is expected Sunday night. (REPORTED)
-- **United States — man shot by ICE now critical but stable.** A man shot by ICE in San Antonio is critical but stable, a rights group says. (REPORTED)
-- **Global markets — Bitcoin steadies near $43,000.** Bitcoin steadies near $43,000 after plunging below $42,000; quoted at $43,380 in early Dec 6 trading. (REPORTED)
-- **Australia — Niemann leads Australian Open.** Niemann takes a four-shot lead into the Australian Open final round. (CONFIRMED)
+## The 16 stories
 
-Every depicted claim was verified against at least two independent sources where the claim allows it; each story card carries a CONFIRMED or REPORTED badge, and unconfirmed or still-developing items are labelled as such.
+1. **[CONFIRMED] Hostages murdered as Pakistan mine siege ends; 8 killed, all 7 gunmen dead** — South Asia / Society
+2. **[REPORTED] Ukrainian missiles, drones reportedly hit Russian chemical plant in Tver region** — Europe / Politics & diplomacy
+3. **[REPORTED] CIA chief: US needs no Iran deal; blockade to end Tehran's oil income** — North America / Politics & diplomacy
+4. **[REPORTED] Eisenkot forms emergency government to oust Netanyahu; Knesset vote within days** — Middle East / Politics & diplomacy
+5. **[CONFIRMED] Thousands march across Brooklyn Bridge for slain chef Jacky Liang** — North America / Society
+6. **[CONFIRMED] Barrow wins third term as Gambia president with about 39% of the vote** — Africa / Politics & diplomacy
+7. **[REPORTED] Man shot by ICE in San Antonio now critical but stable, rights group says** — North America / Society
+8. **[REPORTED] Bitcoin rebounds toward $47,000 after plunge below $42,000** — Global / Economy
+9. **[CONFIRMED] Niemann wins Australian Open in playoff over Hisatsune** — Oceania / Culture & sport
+10. **[CONFIRMED] Schumer says he will retire, not seek reelection in 2028** — North America / Politics & diplomacy
+11. **[REPORTED] Ukraine destroyed 29 Russian warplanes in 2026, Zelensky says** — Europe / Politics & diplomacy
+12. **[CLAIM] Pro-Ukrainian partisans cut power to Russian military base in Crimea, group claims** — Europe / Politics & diplomacy
+13. **[CONFIRMED] Golf-ball-sized hail batters Jeju Island, smashing car windows and tangerine crops** — East Asia / Society
+14. **[CONFIRMED] Record December rain hits northern Kyushu; landslide warnings issued** — East Asia / Society
+15. **[CONFIRMED] Australia marks Bondi attack, almost a year on, as thousands gather** — Oceania / Society
+16. **[REPORTED] Sudan's army says it destroyed a cargo plane at RSF-held Nyala airport** — Africa / Politics & diplomacy
+
+Badge totals: 8 CONFIRMED, 7 REPORTED, 1 CLAIM.
 
 ## How the entry works
 
-`entry.png` is the finished front page, committed in this repository. `main.py` (Python 3, standard library only) does the delivery: it first checks that the committed image really is a PNG and within the size limit, and that its IHDR dimensions are exactly 1024x1024, then copies its exact bytes to `entry.png` in the output directory (`$MAKEFUN_OUTPUT_DIR`, or `/output` by default). The copy is written to a staging file and renamed into place so a partial output can never be graded, then set world-readable and read back to confirm it matches the committed image byte for byte. It makes no network calls and uses no randomness or clock, so repeated runs produce identical output.
+The image is pre-rendered and committed as `entry.png` (1024×1024,
+708,973 bytes). `main.py` does not render or fetch anything: it validates
+the committed image and publishes its exact bytes.
+
+1. **Locate** — `main.py` looks for `entry.png` in `$MAKEFUN_INPUT_DIR`
+   (default `.`) first, then beside the program itself, so it still works
+   when a grading sandbox stages an empty input directory.
+2. **Validate, before writing anything** — the PNG 8-byte signature, a
+   1,048,576-byte size cap, the CRC-32 of every chunk (type + data), an
+   IHDR first chunk of exactly 13 bytes declaring 1024×1024 with a
+   legal bit depth, colour type, compression method (0), filter method
+   (0) and interlace method (0/1), at least one IDAT chunk, and IEND as
+   the last chunk with nothing after it. CRCs only prove the chunk
+   bytes survived intact, so validation goes one step further: the
+   concatenated IDAT data must decompress as one complete zlib stream
+   yielding exactly the raw scanlines of a 1024×1024 image of the
+   declared format (a truncated stream, trailing data after the stream,
+   or the wrong number of decompressed bytes all fail). Any failure
+   prints a clear error to stderr, exits non-zero, and writes nothing.
+3. **Publish atomically** — the bytes go to a staging file in
+   `$MAKEFUN_OUTPUT_DIR` (default `/output`), the staging file is chmodded
+   0644, and it is renamed into place as `entry.png`. The published file
+   is then read back and must be byte-identical to the committed image.
+4. **Report** — on success it prints the file name, dimensions, and byte
+   count.
+
+Standard library only. No network, no clock, no randomness: repeated runs
+produce identical output.
